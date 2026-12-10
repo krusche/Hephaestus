@@ -38,6 +38,7 @@
             "core::team-redaction",
             "core::web",
             "evidence",
+            "integration.core::items",
             "integration.core::spi",
             "practices::spi",
             "practices::weekly-digest",
