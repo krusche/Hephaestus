@@ -48,6 +48,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -233,6 +234,102 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         assertThat(Objects.requireNonNull(kept.outcome()).citations())
                 .extracting(TrialCitationDTO::quote)
                 .containsExactly(QUOTE);
+    }
+
+    /**
+     * A restriction on the person who submitted the version withholds what a trial of it found, as it withholds the
+     * content of a team review, and the trial shows it again once the restriction lifts. A trial of another team's work
+     * keeps what it found. The MCP tool reads the same projection.
+     */
+    @Test
+    void shouldShowNothingThatATrialFoundWhileARestrictionCoversTheSubmitter() {
+        long admin = Objects.requireNonNull(course.account().getId());
+        UUID otherTeam = team();
+        var control = submit(member(otherTeam), otherTeam, null);
+        UUID ofControl = completed(started(trialOf(board(control), null)));
+        var version = submit(student, team, null);
+        UUID trial = completed(started(trialOf(board(version), null)));
+
+        UUID restriction = restrict(student);
+
+        var withheld = read(trial);
+        assertThat(withheld.outcome()).isNull();
+        assertThat(trials.get(workspace(), trial, admin).outcome()).isNull();
+        assertThat(Objects.requireNonNull(read(ofControl).outcome()).citations())
+                .extracting(TrialCitationDTO::quote)
+                .containsExactly(QUOTE);
+
+        jdbc.update("DELETE FROM identity_restriction WHERE id = ?", restriction);
+
+        var shown = read(trial);
+        assertThat(shown.outcomeRemoved()).isFalse();
+        assertThat(Objects.requireNonNull(shown.outcome()).citations())
+                .extracting(TrialCitationDTO::quote)
+                .containsExactly(QUOTE);
+    }
+
+    /**
+     * The review detail of a trial, which only the admin who started it reads, shows its content as a team review's
+     * detail does: hidden to a requester outside the team, and unavailable to one in the team while a restriction covers
+     * the submitter.
+     */
+    @Test
+    void shouldWithholdTheRequestersReviewDetailOfATrialWhileARestrictionCoversTheSubmitter() {
+        long admin = Objects.requireNonNull(course.account().getId());
+        var version = submit(student, team, null);
+        UUID trial = completed(started(trialOf(board(version), null)));
+
+        assertThat(reviewDetail(trial).path("contentState").asString()).isEqualTo("HIDDEN");
+        jdbc.update(
+                "INSERT INTO project_team_member(id, workspace_id, team_id, account_id, joined_at)"
+                        + " VALUES (gen_random_uuid(), ?, ?, ?, now())",
+                workspace(),
+                team,
+                admin);
+        assertThat(reviewDetail(trial).path("contentState").asString()).isEqualTo("SHOWN");
+
+        UUID restriction = restrict(student);
+
+        assertThat(reviewDetail(trial).path("contentState").asString()).isEqualTo("UNAVAILABLE");
+
+        jdbc.update("DELETE FROM identity_restriction WHERE id = ?", restriction);
+
+        assertThat(reviewDetail(trial).path("contentState").asString()).isEqualTo("SHOWN");
+    }
+
+    /**
+     * Work of a kind that no owner attributes names no one whose restriction the read could check, so the trial shows
+     * nothing it found. A trial starts only on a kind with an owner, and a team item keeps its kind, so the test moves
+     * a completed trial onto a standing item of an unowned kind with an available version.
+     */
+    @Test
+    void shouldShowNothingThatATrialFoundOfWorkThatNoOwnerAttributes() {
+        long admin = Objects.requireNonNull(course.account().getId());
+        UUID trial = completed(started(trialOf(board(submit(student, team, null)), null)));
+        long unowned = Objects.requireNonNull(jdbc.queryForObject(
+                "INSERT INTO team_item(workspace_id, team_id, kind, created_at)"
+                        + " VALUES (?, ?, 'team.unowned', now()) RETURNING id",
+                Long.class,
+                workspace(),
+                team));
+        long item = Objects.requireNonNull(jdbc.queryForObject(
+                "INSERT INTO item(workspace_id, kind, source_id) VALUES (?, 'team.unowned', ?) RETURNING id",
+                Long.class,
+                workspace(),
+                unowned));
+        UUID version = UUID.randomUUID();
+        jdbc.update(
+                "INSERT INTO team_item_version(id, workspace_id, item_id, sequence_number, submitted_by, submitted_at,"
+                        + " request_key, state, expires_at, title) VALUES (?, ?, ?, 1, ?, now(), gen_random_uuid(),"
+                        + " 'AVAILABLE', now() + interval '30 days', 'Cup return')",
+                version,
+                workspace(),
+                unowned,
+                student);
+        jdbc.update("UPDATE review SET item_id = ?, item_version = ? WHERE id = ?", item, version.toString(), trial);
+
+        assertThat(read(trial).outcome()).isNull();
+        assertThat(trials.get(workspace(), trial, admin).outcome()).isNull();
     }
 
     @Test
@@ -472,6 +569,35 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
                 .expectStatus()
                 .isNoContent()
                 .expectBody(Void.class);
+    }
+
+    /** The review detail of the trial, as the admin who started it reads it. */
+    private JsonNode reviewDetail(UUID trial) {
+        String body = Objects.requireNonNull(http.get()
+                .uri("/workspaces/" + course.workspace().getWorkspaceSlug() + "/practices/reviews/" + trial)
+                .headers(h -> h.setBearerAuth(ReviewIntegrationData.memberToken(course)))
+                .exchange()
+                .expectStatus()
+                .isOk()
+                .expectBody(String.class)
+                .returnResult()
+                .getResponseBody());
+        return mapper.readTree(body);
+    }
+
+    /** Restricts the account as an erasure does, through an identity link of the account. */
+    private UUID restrict(long account) {
+        long provider = Objects.requireNonNull(jdbc.queryForObject(
+                "INSERT INTO identity_provider(type, server_url) VALUES ('GITLAB', ?) RETURNING id",
+                Long.class,
+                "https://trial-source.example.test"));
+        String subject = "student-" + account;
+        jdbc.update(
+                "INSERT INTO identity(account_id, provider_id, provider_user_key, linked_via) VALUES (?, ?, ?, 'MANUAL')",
+                account,
+                provider,
+                subject);
+        return databaseTestUtils.erase(provider, subject, "");
     }
 
     private TrialDTO started(Map<String, String> body) {

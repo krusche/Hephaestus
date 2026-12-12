@@ -10,6 +10,7 @@ import de.tum.cit.aet.hephaestus.integration.core.spi.SubmittedVersions;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamItems;
 import de.tum.cit.aet.hephaestus.practices.review.model.Review;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewAudience;
+import de.tum.cit.aet.hephaestus.practices.spi.ReviewContentAvailability;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewRequest;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewVersionKind;
 import de.tum.cit.aet.hephaestus.practices.spi.TeamAiReviewCheck;
@@ -32,6 +33,7 @@ class TrialTargets {
     private final TeamItems teams;
     private final SubmittedVersions submittedVersions;
     private final TeamAiReviewCheck teamAi;
+    private final ReviewContentAvailability content;
 
     /**
      * Refuses an item that a trial cannot read, before its pin fetches anything. For a team's work, the trial pins one
@@ -77,11 +79,19 @@ class TrialTargets {
     }
 
     /**
+     * Whether the trial shows nothing it found: as the results of a team review of the same work go, when the review
+     * routes withhold its content, and when its version ended.
+     */
+    boolean withholdsReport(long workspaceId, Review trial) {
+        return readEndedVersion(workspaceId, trial) || !content.available(workspaceId, trial.getId());
+    }
+
+    /**
      * Whether the trial read a submitted version that can no longer be read. Nothing derived from a version outlives it
      * (ADR 0165), so the trial then shows nothing it found, even before the cleanup clears its report. A version that
      * the workspace does not know reads as ended.
      */
-    boolean readEndedVersion(long workspaceId, Review trial) {
+    private boolean readEndedVersion(long workspaceId, Review trial) {
         if (trial.getVersionKind() != ReviewVersionKind.SUBMITTED_VERSION) return false;
         var version = trial.getItemVersion();
         if (version == null) return true;
