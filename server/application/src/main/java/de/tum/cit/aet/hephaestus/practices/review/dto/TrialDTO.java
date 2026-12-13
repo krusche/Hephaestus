@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
  * @param withheldReason why the practice ended without an outcome, when it did
  * @param outcome what the practice found, once admission accepted it
  * @param outcomeRemoved whether the trial shows no outcome although it ended: its report was cleared, after its
- *     retention or by person erasure, or a review of the same work would show no content now
+ *     retention or by person erasure, or the review routes withhold the content of the same work now
  */
 public record TrialDTO(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) UUID id,

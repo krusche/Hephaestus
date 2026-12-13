@@ -3,26 +3,42 @@ package de.tum.cit.aet.hephaestus.practices.review;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
+import de.tum.cit.aet.hephaestus.core.mcp.McpTool;
+import de.tum.cit.aet.hephaestus.integration.core.connection.IdentityProviderType;
 import de.tum.cit.aet.hephaestus.practices.profile.ProfileOverviewRepository;
 import de.tum.cit.aet.hephaestus.practices.result.ResultRetentionService;
 import de.tum.cit.aet.hephaestus.practices.review.ReviewIntegrationData.Scenario;
+import de.tum.cit.aet.hephaestus.practices.review.dto.TrialCitationDTO;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialDTO;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewOrigin;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewStatus;
 import de.tum.cit.aet.hephaestus.testconfig.BaseIntegrationTest;
 import de.tum.cit.aet.hephaestus.testconfig.ScheduledLocks;
+import de.tum.cit.aet.hephaestus.workspace.Membership;
+import de.tum.cit.aet.hephaestus.workspace.context.WorkspaceContext;
+import de.tum.cit.aet.hephaestus.workspace.context.WorkspaceContextHolder;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 class PracticeTrialControllerIntegrationTest extends BaseIntegrationTest {
     @Autowired
@@ -46,12 +62,84 @@ class PracticeTrialControllerIntegrationTest extends BaseIntegrationTest {
     @Autowired
     PracticeTrialService trials;
 
+    @Autowired
+    List<McpTool> tools;
+
+    @Autowired
+    JsonMapper json;
+
     Scenario scenario;
 
     @BeforeEach
     void setUp() {
         databaseTestUtils.cleanDatabase();
         scenario = data.scenario();
+    }
+
+    @AfterEach
+    void clearTheToolContext() {
+        WorkspaceContextHolder.clearContext();
+        SecurityContextHolder.clearContext();
+    }
+
+    /**
+     * A restriction on the author of the pull request withholds what a trial of it found, on GitHub and on GitLab, on
+     * the web route and in the MCP tool, as the review routes withhold the results of a suppressed source. Lifting the
+     * restriction shows it again.
+     */
+    @ParameterizedTest
+    @EnumSource(
+            value = IdentityProviderType.class,
+            names = {"GITHUB", "GITLAB"})
+    void shouldShowNothingThatATrialFoundWhileARestrictionCoversThePullRequestAuthor(IdentityProviderType type) {
+        String quote = "Closes the cup return issue";
+        var author = data.pullRequestAuthor(scenario, type);
+        UUID trial = admissions.completedTrial(scenario, quote);
+        assertThat(quotes(read(trial))).containsExactly(quote);
+        assertThat(mcpTrial(trial).path("outcome").asString()).isEqualTo("NOT_MET");
+
+        UUID restriction = databaseTestUtils.erase(author.providerId(), author.userKey(), "");
+
+        var withheld = read(trial);
+        assertThat(withheld.outcome()).isNull();
+        assertThat(withheld.outcomeRemoved()).isTrue();
+        var withheldOverMcp = mcpTrial(trial);
+        assertThat(withheldOverMcp.hasNonNull("outcome")).isFalse();
+        assertThat(withheldOverMcp.path("outcomeRemoved").asBoolean()).isTrue();
+        assertThat(withheldOverMcp.toString()).doesNotContain(quote);
+
+        jdbc.update("DELETE FROM identity_restriction WHERE id = ?", restriction);
+
+        assertThat(quotes(read(trial))).containsExactly(quote);
+        assertThat(mcpTrial(trial).path("outcome").asString()).isEqualTo("NOT_MET");
+    }
+
+    private static List<String> quotes(TrialDTO trial) {
+        return Objects.requireNonNull(trial.outcome()).citations().stream()
+                .map(TrialCitationDTO::quote)
+                .toList();
+    }
+
+    /** The trial as the MCP tool get_practice_trial returns it to the admin who started it. */
+    private JsonNode mcpTrial(UUID trial) {
+        WorkspaceContextHolder.setContext(
+                WorkspaceContext.fromWorkspace(scenario.workspace(), Set.of(Membership.WorkspaceRole.ADMIN), null));
+        var jwt = Jwt.withTokenValue("token")
+                .header("alg", "none")
+                .subject(Long.toString(Objects.requireNonNull(scenario.account().getId())))
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+        try {
+            var result = tools.stream()
+                    .filter(tool -> tool.definition().name().equals("get_practice_trial"))
+                    .findFirst()
+                    .orElseThrow()
+                    .call(Map.of("trialId", trial.toString()));
+            assertThat(result.isError()).as("the tool's error").isNotEqualTo(true);
+            return json.valueToTree(result.structuredContent());
+        } finally {
+            clearTheToolContext();
+        }
     }
 
     String root() {

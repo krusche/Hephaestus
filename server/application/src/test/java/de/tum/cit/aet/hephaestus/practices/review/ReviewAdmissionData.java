@@ -10,6 +10,7 @@ import de.tum.cit.aet.hephaestus.practices.review.model.Review;
 import de.tum.cit.aet.hephaestus.practices.review.model.ReviewItem;
 import de.tum.cit.aet.hephaestus.practices.review.model.ReviewPractice;
 import de.tum.cit.aet.hephaestus.practices.review.report.ProblemComparison;
+import de.tum.cit.aet.hephaestus.practices.review.report.TrialReport;
 import de.tum.cit.aet.hephaestus.practices.spi.BoundModelSlot;
 import de.tum.cit.aet.hephaestus.practices.spi.CitationProof;
 import de.tum.cit.aet.hephaestus.practices.spi.CitationVerificationStatus;
@@ -406,5 +407,53 @@ public class ReviewAdmissionData {
                                 null,
                                 null))),
                 outcome == ResultOutcome.NOT_MET ? List.of(problem) : List.of());
+    }
+
+    /**
+     * A trial of the scenario's work that the scenario's account started and that ended with an outcome quoting
+     * {@code quote}, as admission stores it.
+     */
+    @Transactional
+    public UUID completedTrial(ReviewIntegrationData.Scenario s, String quote) {
+        var review = pending(
+                        s, Instant.now(), s.account().getId(), "item-version-" + UUID.randomUUID(), ReviewOrigin.TRIAL)
+                .review();
+        long version = Objects.requireNonNull(practices
+                .findByWorkspaceIdAndReviewIdOrderByPracticeIdAsc(review.getWorkspaceId(), review.getId())
+                .getFirst()
+                .getPracticeVersionId());
+        var citation = new EvidenceCitation(
+                new SourceKind("scm.pull-request.diff"),
+                "inputs/sources/diff.patch",
+                "diff.patch",
+                null,
+                null,
+                1,
+                1,
+                quote,
+                null,
+                null);
+        var candidate = new ResultCandidate(
+                s.practice().getId(),
+                version,
+                s.item().getId(),
+                Objects.requireNonNull(review.getItemVersion()),
+                null,
+                ResultOutcome.NOT_MET,
+                "The pull request names no issue",
+                "The description quotes the change but names no issue.",
+                new ResultEvidence(List.of(citation), null, null, List.of()),
+                null,
+                new HostCoverage(true, null, 1, 0, 0, List.of()),
+                List.of());
+        jdbc.sql("UPDATE review_item SET state = 'TRIED' WHERE review_id = :id")
+                .param("id", review.getId())
+                .update();
+        jdbc.sql("UPDATE review SET status = 'COMPLETE', completed_at = now(), report = CAST(:report AS jsonb)"
+                        + " WHERE id = :id")
+                .param("report", json.writeValueAsString(new TrialReport(TrialReport.VERSION, List.of(candidate))))
+                .param("id", review.getId())
+                .update();
+        return review.getId();
     }
 }

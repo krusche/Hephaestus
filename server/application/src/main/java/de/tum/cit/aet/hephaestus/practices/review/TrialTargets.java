@@ -1,6 +1,7 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
 import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
+import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.core.runtime.ConditionalOnServerRole;
 import de.tum.cit.aet.hephaestus.integration.core.framework.ItemDescriptorRegistry;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemDescriptor;
@@ -34,6 +35,8 @@ class TrialTargets {
     private final SubmittedVersions submittedVersions;
     private final TeamAiReviewCheck teamAi;
     private final ReviewContentAvailability content;
+    private final ProductItemQuery items;
+    private final PersonProcessingSuppression suppression;
 
     /**
      * Refuses an item that a trial cannot read, before its pin fetches anything. For a team's work, the trial pins one
@@ -79,13 +82,23 @@ class TrialTargets {
     }
 
     /**
-     * Whether the trial shows nothing it found: as the results of a team review of the same work go, when the review
-     * routes withhold its content, and when its version ended. The version is read again after the content check: a
-     * version can end by the database clock while an erasure clears the attribution that withheld it, and an ended
-     * version stays ended.
+     * Whether the trial shows nothing it found: as the results of a review of the same work go, when the review routes
+     * withhold its content, when a restriction suppresses the item's source or the item is gone, and when its version
+     * ended. The version is read again after the other checks: a version can end by the database clock while an
+     * erasure clears the attribution that withheld it, and an ended version stays ended.
      */
     boolean withholdsReport(long workspaceId, Review trial) {
-        return !content.available(workspaceId, trial.getId()) || readEndedVersion(workspaceId, trial);
+        return !content.available(workspaceId, trial.getId())
+                || sourceSuppressed(workspaceId, trial)
+                || readEndedVersion(workspaceId, trial);
+    }
+
+    private boolean sourceSuppressed(long workspaceId, Review trial) {
+        var item = items.find(workspaceId, trial.getItemId()).orElse(null);
+        return item == null
+                || (item.sourceId() != null
+                        && suppression.isSourceSuppressed(
+                                workspaceId, item.kind().value(), item.sourceId()));
     }
 
     /**
