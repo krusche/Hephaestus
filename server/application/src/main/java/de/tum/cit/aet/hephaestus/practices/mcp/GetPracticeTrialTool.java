@@ -73,9 +73,7 @@ class GetPracticeTrialTool implements McpTool {
         long workspaceId = WorkspaceContextHolder.getContext().id();
         long account = SecurityUtils.getCurrentAccountId()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
-        // The detail check comes first and the read last: the read decides whether any outcome goes out.
-        var detail = trials.detail(workspaceId, id, account);
-        var trial = trials.get(workspaceId, id, account);
-        return McpTools.result(jsonMapper.convertValue(McpTrial.of(trial, detail), Map.class));
+        return McpTools.result(
+                jsonMapper.convertValue(McpTrial.of(trials.readForClient(workspaceId, id, account)), Map.class));
     }
 }

@@ -9,7 +9,6 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import de.tum.cit.aet.hephaestus.core.auth.spi.WorkspaceAdminAssurance;
-import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemCaptureCode;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemCaptureException;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemKind;
@@ -19,7 +18,6 @@ import de.tum.cit.aet.hephaestus.practices.PracticeVersionRepository;
 import de.tum.cit.aet.hephaestus.practices.model.Practice;
 import de.tum.cit.aet.hephaestus.practices.review.dto.StartTrialRequestDTO;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewService;
-import de.tum.cit.aet.hephaestus.workspace.spi.MemberAiPreferences;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -47,8 +45,6 @@ class PracticeTrialServiceTest {
             mock(ReviewItemRepository.class),
             mock(WorkspaceAdminAssurance.class),
             targets,
-            mock(MemberAiPreferences.class),
-            mock(PersonProcessingSuppression.class),
             mock(JsonMapper.class));
 
     @BeforeEach

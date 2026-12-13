@@ -415,6 +415,19 @@ public class ReviewAdmissionData {
      */
     @Transactional
     public UUID completedTrial(ReviewIntegrationData.Scenario s, String quote) {
+        UUID trial = runningTrial(s, quote);
+        jdbc.sql("UPDATE review SET status = 'COMPLETE', completed_at = now() WHERE id = :id")
+                .param("id", trial)
+                .update();
+        return trial;
+    }
+
+    /**
+     * A trial of the scenario's work that the scenario's account started, that still runs, and whose outcome quoting
+     * {@code quote} admission already stored.
+     */
+    @Transactional
+    public UUID runningTrial(ReviewIntegrationData.Scenario s, String quote) {
         var review = pending(
                         s, Instant.now(), s.account().getId(), "item-version-" + UUID.randomUUID(), ReviewOrigin.TRIAL)
                 .review();
@@ -449,8 +462,7 @@ public class ReviewAdmissionData {
         jdbc.sql("UPDATE review_item SET state = 'TRIED' WHERE review_id = :id")
                 .param("id", review.getId())
                 .update();
-        jdbc.sql("UPDATE review SET status = 'COMPLETE', completed_at = now(), report = CAST(:report AS jsonb)"
-                        + " WHERE id = :id")
+        jdbc.sql("UPDATE review SET report = CAST(:report AS jsonb) WHERE id = :id")
                 .param("report", json.writeValueAsString(new TrialReport(TrialReport.VERSION, List.of(candidate))))
                 .param("id", review.getId())
                 .update();

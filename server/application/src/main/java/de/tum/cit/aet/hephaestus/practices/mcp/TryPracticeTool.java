@@ -9,7 +9,6 @@ import de.tum.cit.aet.hephaestus.core.security.SecurityUtils;
 import de.tum.cit.aet.hephaestus.practices.review.PracticeTrialController;
 import de.tum.cit.aet.hephaestus.practices.review.PracticeTrialService;
 import de.tum.cit.aet.hephaestus.practices.review.dto.StartTrialRequestDTO;
-import de.tum.cit.aet.hephaestus.practices.review.dto.TrialDTO;
 import de.tum.cit.aet.hephaestus.workspace.authorization.RequireAtLeastWorkspaceAdmin;
 import de.tum.cit.aet.hephaestus.workspace.context.WorkspaceContextHolder;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -103,10 +102,8 @@ class TryPracticeTool implements McpTool {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         UUID id = trials.start(workspaceId, start, account);
         awaitEnd(workspaceId, id, account, Instant.now().plusSeconds(waitSeconds));
-        // The detail check comes first and the read last: the read decides whether any outcome goes out.
-        var detail = trials.detail(workspaceId, id, account);
-        TrialDTO trial = trials.get(workspaceId, id, account);
-        return McpTools.result(jsonMapper.convertValue(McpTrial.of(trial, detail), Map.class));
+        return McpTools.result(
+                jsonMapper.convertValue(McpTrial.of(trials.readForClient(workspaceId, id, account)), Map.class));
     }
 
     private void awaitEnd(long workspaceId, UUID id, long account, Instant deadline) {

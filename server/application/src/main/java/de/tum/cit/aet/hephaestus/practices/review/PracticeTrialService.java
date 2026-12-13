@@ -1,9 +1,7 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
-import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
 import de.tum.cit.aet.hephaestus.core.auth.spi.WorkspaceAdminAssurance;
 import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
-import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.core.runtime.ConditionalOnServerRole;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemCaptureCode;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemCaptureException;
@@ -23,7 +21,6 @@ import de.tum.cit.aet.hephaestus.practices.spi.ReviewKind;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewOrigin;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewRequest;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewService;
-import de.tum.cit.aet.hephaestus.workspace.spi.MemberAiPreferences;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -49,8 +46,6 @@ public class PracticeTrialService {
     private final ReviewItemRepository memberships;
     private final WorkspaceAdminAssurance adminAssurance;
     private final TrialTargets targets;
-    private final MemberAiPreferences preferences;
-    private final PersonProcessingSuppression suppression;
     private final JsonMapper json;
 
     /**
@@ -95,6 +90,29 @@ public class PracticeTrialService {
 
     @Transactional(readOnly = true)
     public TrialDTO get(long workspaceId, UUID trialId, long accountId) {
+        return read(workspaceId, trialId, accountId).trial();
+    }
+
+    /**
+     * A trial as the admin's MCP client reads it, which sends what it reads to the admin's own model (ADR 0110, update
+     * of 2026-11-16).
+     *
+     * @param detailShown whether the problems and citations of the outcome go out with it
+     */
+    public record ClientRead(TrialDTO trial, boolean detailShown) {}
+
+    /**
+     * The trial as the admin's MCP client reads it. The problems and citations go out only when every person whose work
+     * the trial read chose Cloud and is not suppressed, or, for a team's submitted work, when the team AI rule permits
+     * it (ADR 0118, amendment of 2026-12-09). The rules are read for the report that this read returns, after that
+     * report: see {@code TrialTargets.report}.
+     */
+    @Transactional(readOnly = true)
+    public ClientRead readForClient(long workspaceId, UUID trialId, long accountId) {
+        return read(workspaceId, trialId, accountId);
+    }
+
+    private ClientRead read(long workspaceId, UUID trialId, long accountId) {
         var review = reviewRows
                 .findByIdAndWorkspaceId(trialId, workspaceId)
                 .filter(found -> found.getOrigin() == ReviewOrigin.TRIAL)
@@ -107,19 +125,18 @@ public class PracticeTrialService {
                         Objects.requireNonNull(assignment.getPracticeVersionId()), workspaceId)
                 .orElseThrow();
         // Person erasure can remove the membership; the trial then reads as one whose report was cleared.
-        var member =
-                memberships.findByWorkspaceIdAndReviewIdOrderByPracticeIdAscItemIdAsc(workspaceId, trialId).stream()
-                        .findFirst()
-                        .orElse(null);
-        var stored = review.getReport() == null ? null : targets.report(workspaceId, review);
-        var report = stored == null ? null : json.readValue(stored, TrialReport.class);
+        var members = memberships.findByWorkspaceIdAndReviewIdOrderByPracticeIdAscItemIdAsc(workspaceId, trialId);
+        var member = members.stream().findFirst().orElse(null);
+        // The report is read from the database even when the loaded trial has none: admission can store it since.
+        var shown = targets.report(workspaceId, review, members);
+        var report = shown == null ? null : json.readValue(shown.report(), TrialReport.class);
         var candidate = report == null || report.candidates().isEmpty()
                 ? null
                 : report.candidates().getFirst();
         boolean outcomeRemoved = report == null
                 && review.getStatus().isTerminal()
                 && (member == null || member.getState() == ReviewItemState.TRIED);
-        return new TrialDTO(
+        var trial = new TrialDTO(
                 review.getId(),
                 review.getStatus(),
                 review.getStopReason(),
@@ -137,60 +154,7 @@ public class PracticeTrialService {
                 member == null ? null : member.getReason(),
                 candidate == null ? null : outcome(candidate),
                 outcomeRemoved);
-    }
-
-    /** What an admin's MCP client may read of what a trial found. */
-    public enum Detail {
-        /** The problems and citations go out with the outcome. */
-        SHOWN,
-        /** The AI rules keep the problems and citations out; the outcome still goes out. */
-        WITHHELD,
-        /** The review routes withhold the content of the work now, so nothing that the trial found goes out. */
-        UNAVAILABLE
-    }
-
-    /**
-     * What the admin may read of what the trial found through an MCP client, which sends what it reads to the admin's
-     * own model (ADR 0110, update of 2026-11-16). The detail goes out when the admin started the trial, and every
-     * person whose work it read chose Cloud and is not suppressed. For a team's submitted work, the team AI rule
-     * permits it instead (ADR 0118, amendment of 2026-12-09). The people are those the review attributes the item to,
-     * as model routing reads them. Work attributed to nobody, or to an account that is gone, has no one who chose
-     * Cloud. The content is checked again here, after {@link #get} read the outcome, so that content withheld in
-     * between does not go out. It runs with no transaction: a preference read that finds no account must not mark a
-     * surrounding one rollback-only.
-     */
-    public Detail detail(long workspaceId, UUID trialId, long accountId) {
-        var review = reviewRows
-                .findByIdAndWorkspaceId(trialId, workspaceId)
-                .filter(found -> found.getOrigin() == ReviewOrigin.TRIAL)
-                .orElse(null);
-        if (review == null || !Objects.equals(review.getRequestedById(), accountId)) return Detail.WITHHELD;
-        if (targets.withholdsContent(workspaceId, review)) return Detail.UNAVAILABLE;
-        var kind =
-                items.find(workspaceId, review.getItemId()).map(ItemRef::kind).orElse(null);
-        if (kind == null) return Detail.UNAVAILABLE;
-        // A team's submitted work is the team's shared work: the team AI rule governs it, not each member's choice.
-        if (kind.isTeamWork()) return targets.teamRulePermits(workspaceId, trialId) ? Detail.SHOWN : Detail.WITHHELD;
-        var members = memberships.findByWorkspaceIdAndReviewIdOrderByPracticeIdAscItemIdAsc(workspaceId, trialId);
-        boolean allChoseCloud = !members.isEmpty()
-                && members.stream().allMatch(member -> {
-                    var developer = member.getDetail() == null
-                            ? null
-                            : member.getDetail().get("developerId");
-                    return developer != null
-                            && developer.isIntegralNumber()
-                            && chosenCloud(workspaceId, developer.longValue());
-                });
-        return allChoseCloud ? Detail.SHOWN : Detail.WITHHELD;
-    }
-
-    private boolean chosenCloud(long workspaceId, long developerId) {
-        if (suppression.isAccountSuppressed(developerId)) return false;
-        try {
-            return preferences.forDeveloper(workspaceId, developerId).choice() == AiChoice.CLOUD;
-        } catch (EntityNotFoundException gone) {
-            return false;
-        }
+        return new ClientRead(trial, shown != null && candidate != null && shown.detailShown());
     }
 
     private static TrialOutcomeDTO outcome(ResultCandidate candidate) {

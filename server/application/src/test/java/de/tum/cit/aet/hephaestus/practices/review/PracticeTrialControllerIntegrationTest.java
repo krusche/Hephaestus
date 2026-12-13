@@ -1,14 +1,15 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
+import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
 import de.tum.cit.aet.hephaestus.core.mcp.McpTool;
 import de.tum.cit.aet.hephaestus.core.mcp.McpTools;
 import de.tum.cit.aet.hephaestus.integration.core.connection.IdentityProviderType;
 import de.tum.cit.aet.hephaestus.practices.profile.ProfileOverviewRepository;
 import de.tum.cit.aet.hephaestus.practices.result.ResultRetentionService;
-import de.tum.cit.aet.hephaestus.practices.review.PracticeTrialService.Detail;
 import de.tum.cit.aet.hephaestus.practices.review.ReviewIntegrationData.Scenario;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialCitationDTO;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialDTO;
@@ -100,6 +101,7 @@ class PracticeTrialControllerIntegrationTest extends BaseIntegrationTest {
         choose(requester, AiChoice.CLOUD);
         var author = data.pullRequestAuthor(scenario, type);
         UUID trial = admissions.completedTrial(scenario, quote);
+        UUID runningTrial = admissions.runningTrial(scenario, quote);
         assertThat(quotes(read(trial))).containsExactly(quote);
         assertThat(mcpTrial(trial).path("outcome").asString()).isEqualTo("NOT_MET");
         assertThat(mcpQuotes(trial)).containsExactly(quote);
@@ -109,12 +111,18 @@ class PracticeTrialControllerIntegrationTest extends BaseIntegrationTest {
         var withheld = read(trial);
         assertThat(withheld.outcome()).isNull();
         assertThat(withheld.outcomeRemoved()).isTrue();
-        assertThat(trials.detail(workspaceId, trial, requester)).isEqualTo(Detail.UNAVAILABLE);
+        assertThat(trials.readForClient(workspaceId, trial, requester).detailShown())
+                .isFalse();
         var withheldOverMcp = mcpTrial(trial);
         assertThat(withheldOverMcp.path("outcome").isNull()).isTrue();
         assertThat(withheldOverMcp.path("outcomeRemoved").asBoolean()).isTrue();
         assertThat(withheldOverMcp.path("detailWithheld").asBoolean()).isFalse();
         assertThat(withheldOverMcp.toString()).doesNotContain(quote);
+        // Admission stores a running trial's outcome before the trial ends, so a running trial has nothing removed yet.
+        var running = mcpTrial(runningTrial);
+        assertThat(running.path("outcome").isNull()).isTrue();
+        assertThat(running.path("outcomeRemoved").asBoolean()).isFalse();
+        assertThat(running.toString()).doesNotContain(quote);
 
         jdbc.update("DELETE FROM identity_restriction WHERE id = ?", restriction);
 
@@ -319,34 +327,44 @@ class PracticeTrialControllerIntegrationTest extends BaseIntegrationTest {
     }
 
     /**
-     * ADR 0110, update of 2026-11-16: an admin's MCP client reads the trial output only of a trial that the admin started,
-     * and only of work whose people chose Cloud.
+     * ADR 0110, update of 2026-11-16: an admin's MCP client reads the problems and citations only of work whose people
+     * chose Cloud, and only of a trial that the admin started.
      */
     @Test
     void shouldLetAnMcpClientReadTheDetailOnlyOfItsOwnTrialOfWorkWhosePeopleChoseCloud() {
         long developer = Objects.requireNonNull(scenario.account().getId());
         long requester = developer;
-        var unattributed = admissions.pending(
-                scenario, Instant.now(), null, "item-version-" + UUID.randomUUID(), ReviewOrigin.TRIAL);
-        var attributed = admissions.pending(
-                scenario, Instant.now(), developer, "item-version-" + UUID.randomUUID(), ReviewOrigin.TRIAL);
         long workspaceId = scenario.workspace().getId();
-        UUID trial = attributed.review().getId();
+        UUID trial = admissions.completedTrial(scenario, "Closes the cup return issue");
 
         choose(developer, AiChoice.IN_HOUSE_ONLY);
-        assertThat(trials.detail(workspaceId, trial, requester)).isEqualTo(Detail.WITHHELD);
+        assertThat(trials.readForClient(workspaceId, trial, requester).detailShown())
+                .isFalse();
 
         choose(developer, AiChoice.CLOUD);
-        assertThat(trials.detail(workspaceId, trial, requester)).isEqualTo(Detail.SHOWN);
+        var shown = trials.readForClient(workspaceId, trial, requester);
+        assertThat(shown.detailShown()).isTrue();
+        assertThat(shown.trial().outcome()).isNotNull();
         // Another admin did not start this trial.
-        assertThat(trials.detail(workspaceId, trial, requester + 1)).isEqualTo(Detail.WITHHELD);
-        // Work that the review attributes to nobody has no one who chose Cloud.
-        assertThat(trials.detail(workspaceId, unattributed.review().getId(), requester))
-                .isEqualTo(Detail.WITHHELD);
+        assertThatThrownBy(() -> trials.readForClient(workspaceId, trial, requester + 1))
+                .isInstanceOf(EntityNotFoundException.class);
         // A review of another origin is no trial.
         var request = admissions.pending(scenario, Instant.now(), developer);
-        assertThat(trials.detail(workspaceId, request.review().getId(), requester))
-                .isEqualTo(Detail.WITHHELD);
+        assertThatThrownBy(
+                        () -> trials.readForClient(workspaceId, request.review().getId(), requester))
+                .isInstanceOf(EntityNotFoundException.class);
+
+        // Work that the review attributes to nobody, or to an account that is gone, has no one who chose Cloud.
+        jdbc.update("UPDATE review_item SET detail = '{\"developerId\": null}' WHERE review_id = ?", trial);
+        assertThat(trials.readForClient(workspaceId, trial, requester).detailShown())
+                .isFalse();
+        jdbc.update(
+                "UPDATE review_item SET detail = jsonb_build_object('developerId', ?::bigint) WHERE review_id = ?",
+                Long.MAX_VALUE,
+                trial);
+        var gone = trials.readForClient(workspaceId, trial, requester);
+        assertThat(gone.detailShown()).isFalse();
+        assertThat(gone.trial().outcome()).isNotNull();
     }
 
     private void choose(long accountId, AiChoice choice) {

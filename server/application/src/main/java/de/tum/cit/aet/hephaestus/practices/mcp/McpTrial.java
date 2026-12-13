@@ -2,7 +2,6 @@ package de.tum.cit.aet.hephaestus.practices.mcp;
 
 import de.tum.cit.aet.hephaestus.practices.review.PracticeTrialService;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialCitationDTO;
-import de.tum.cit.aet.hephaestus.practices.review.dto.TrialDTO;
 import java.util.List;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
@@ -45,16 +44,15 @@ record McpTrial(
     }
 
     /**
-     * The trial as the tools return it. The tools check the detail before they read the trial, so the read is the last
-     * word on the outcome: what the read withholds goes out from nothing that the detail check found. Content that the
-     * check found withheld removes the outcome too, and a trial that ended says so in {@code outcomeRemoved}.
+     * The trial as the tools return it. The outcome and every report field come from the read; the read also decides
+     * whether its problems and citations may go out.
      */
-    static McpTrial of(TrialDTO trial, PracticeTrialService.Detail detail) {
-        boolean unavailable = detail == PracticeTrialService.Detail.UNAVAILABLE;
-        var found = unavailable ? null : trial.outcome();
+    static McpTrial of(PracticeTrialService.ClientRead read) {
+        var trial = read.trial();
+        var found = trial.outcome();
         List<Problem> problems = null;
         List<Citation> citations = null;
-        if (found != null && detail == PracticeTrialService.Detail.SHOWN) {
+        if (found != null && read.detailShown()) {
             problems = found.problems().stream()
                     .map(problem -> new Problem(
                             problem.severity().name(),
@@ -77,11 +75,8 @@ record McpTrial(
                 Objects.requireNonNull(McpProjections.time(trial.createdAt())),
                 McpProjections.time(trial.completedAt()),
                 found == null ? null : found.outcome().name(),
-                trial.outcomeRemoved()
-                        || (unavailable
-                                && trial.outcome() != null
-                                && trial.status().isTerminal()),
-                found != null && detail != PracticeTrialService.Detail.SHOWN,
+                trial.outcomeRemoved(),
+                found != null && !read.detailShown(),
                 problems,
                 citations);
     }

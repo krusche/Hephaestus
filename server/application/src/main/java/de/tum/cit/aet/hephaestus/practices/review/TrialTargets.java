@@ -1,5 +1,6 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
+import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
 import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
 import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.core.runtime.ConditionalOnServerRole;
@@ -10,17 +11,21 @@ import de.tum.cit.aet.hephaestus.integration.core.spi.ItemVersion;
 import de.tum.cit.aet.hephaestus.integration.core.spi.SubmittedVersions;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamItems;
 import de.tum.cit.aet.hephaestus.practices.review.model.Review;
+import de.tum.cit.aet.hephaestus.practices.review.model.ReviewItem;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewAudience;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewContentAvailability;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewRequest;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewVersionKind;
 import de.tum.cit.aet.hephaestus.practices.spi.TeamAiReviewCheck;
+import de.tum.cit.aet.hephaestus.workspace.spi.MemberAiPreferences;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * What a trial may read (ADR 0118 decision 8 and its amendment of 2026-12-09): GitHub and GitLab work with roles, or a
@@ -38,6 +43,7 @@ class TrialTargets {
     private final ProductItemQuery items;
     private final PersonProcessingSuppression suppression;
     private final ReviewRepository reviews;
+    private final MemberAiPreferences preferences;
 
     /**
      * Refuses an item that a trial cannot read, before its pin fetches anything. For a team's work, the trial pins one
@@ -75,29 +81,44 @@ class TrialTargets {
     }
 
     /**
-     * Whether the team AI rule lets a model read the trial's team work. It governs the detail that an MCP client reads,
-     * not each member's AI choice, because the work is the team's shared work.
+     * A stored report that the trial shows.
+     *
+     * @param detailShown whether the admin's MCP client may read the problems and citations of what it found
      */
-    boolean teamRulePermits(long workspaceId, UUID trialId) {
-        return teamAi.permits(workspaceId, trialId);
-    }
+    record Shown(String report, boolean detailShown) {}
 
     /**
      * The stored report that the trial may show, or null when it shows nothing it found. It goes as the results of a
-     * review of the same work go, and it ends with its version. The report is read from the database after the content
-     * checks, never from the loaded trial: an erasure can clear the report before it clears the attribution that
-     * the checks read. The version is read last: a version can end by the database clock while an erasure clears that
-     * attribution, and an ended version stays ended.
+     * review of the same work go, and it ends with its version.
+     *
+     * <ol>
+     *   <li>The content checks come first.
+     *   <li>The report is read from the database after them, never from the loaded trial: an erasure can clear the
+     *       report before it clears the attribution that the checks read, and admission can store a report after the
+     *       trial loaded.
+     *   <li>The AI rules are read for that report, after it: a report stored after a person changed their choice, or
+     *       after the team AI rule turned off, is read under the changed rule.
+     *   <li>The version is read last: a version can end by the database clock while an erasure clears that
+     *       attribution, and an ended version stays ended.
+     * </ol>
+     *
+     * Each read commits on its own, outside the caller's transaction: a preference read that finds no account must not
+     * mark that transaction rollback-only.
+     *
+     * @param members the trial's memberships, which name the people that the review attributes the item to
      */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @Nullable
-    String report(long workspaceId, Review trial) {
+    public Shown report(long workspaceId, Review trial, List<ReviewItem> members) {
         if (withholdsContent(workspaceId, trial)) return null;
         var report = reviews.findStoredReport(workspaceId, trial.getId()).orElse(null);
-        return report == null || readEndedVersion(workspaceId, trial) ? null : report;
+        if (report == null) return null;
+        boolean detailShown = detailShown(workspaceId, trial, members);
+        return readEndedVersion(workspaceId, trial) ? null : new Shown(report, detailShown);
     }
 
     /** Whether the review routes withhold the content of the trial's work now, or the work is gone. */
-    boolean withholdsContent(long workspaceId, Review trial) {
+    private boolean withholdsContent(long workspaceId, Review trial) {
         return !content.available(workspaceId, trial.getId()) || sourceSuppressed(workspaceId, trial);
     }
 
@@ -107,6 +128,38 @@ class TrialTargets {
                 || (item.sourceId() != null
                         && suppression.isSourceSuppressed(
                                 workspaceId, item.kind().value(), item.sourceId()));
+    }
+
+    /**
+     * Whether the admin's MCP client may read the problems and citations (ADR 0110, update of 2026-11-16): every person
+     * whose work the trial read chose Cloud and is not suppressed. The people are those the review attributes the item
+     * to, as model routing reads them. Work attributed to nobody, or to an account that is gone, has no one who chose
+     * Cloud.
+     */
+    private boolean detailShown(long workspaceId, Review trial, List<ReviewItem> members) {
+        var item = items.find(workspaceId, trial.getItemId()).orElse(null);
+        if (item == null) return false;
+        // A team's submitted work is the team's shared work: the team AI rule governs it, not each member's choice
+        // (ADR 0118, amendment of 2026-12-09).
+        if (item.kind().isTeamWork()) return teamAi.permits(workspaceId, trial.getId());
+        return !members.isEmpty()
+                && members.stream().allMatch(member -> {
+                    var developer = member.getDetail() == null
+                            ? null
+                            : member.getDetail().get("developerId");
+                    return developer != null
+                            && developer.isIntegralNumber()
+                            && chosenCloud(workspaceId, developer.longValue());
+                });
+    }
+
+    private boolean chosenCloud(long workspaceId, long developerId) {
+        if (suppression.isAccountSuppressed(developerId)) return false;
+        try {
+            return preferences.forDeveloper(workspaceId, developerId).choice() == AiChoice.CLOUD;
+        } catch (EntityNotFoundException gone) {
+            return false;
+        }
     }
 
     /**
