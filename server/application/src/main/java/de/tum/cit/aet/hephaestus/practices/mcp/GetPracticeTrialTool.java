@@ -75,6 +75,6 @@ class GetPracticeTrialTool implements McpTool {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         var trial = trials.get(workspaceId, id, account);
         return McpTools.result(
-                jsonMapper.convertValue(McpTrial.of(trial, trials.mayReadDetail(workspaceId, id, account)), Map.class));
+                jsonMapper.convertValue(McpTrial.of(trial, trials.detail(workspaceId, id, account)), Map.class));
     }
 }

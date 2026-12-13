@@ -111,9 +111,8 @@ public class PracticeTrialService {
                 memberships.findByWorkspaceIdAndReviewIdOrderByPracticeIdAscItemIdAsc(workspaceId, trialId).stream()
                         .findFirst()
                         .orElse(null);
-        var report = review.getReport() == null || targets.withholdsReport(workspaceId, review)
-                ? null
-                : json.treeToValue(review.getReport(), TrialReport.class);
+        var stored = review.getReport() == null ? null : targets.report(workspaceId, review);
+        var report = stored == null ? null : json.readValue(stored, TrialReport.class);
         var candidate = report == null || report.candidates().isEmpty()
                 ? null
                 : report.candidates().getFirst();
@@ -140,29 +139,40 @@ public class PracticeTrialService {
                 outcomeRemoved);
     }
 
+    /** What an admin's MCP client may read of what a trial found. */
+    public enum Detail {
+        /** The problems and citations go out with the outcome. */
+        SHOWN,
+        /** The AI rules keep the problems and citations out; the outcome still goes out. */
+        WITHHELD,
+        /** The review routes withhold the content of the work now, so nothing that the trial found goes out. */
+        UNAVAILABLE
+    }
+
     /**
-     * Whether the admin may read what the trial found through an MCP client, which sends what it reads to the admin's
-     * own model (ADR 0110, update of 2026-11-16): the admin started the trial, and every person whose work it read
-     * chose Cloud and is not suppressed. For a team's submitted work, the team AI rule permits it instead (ADR 0118,
-     * amendment of 2026-12-09). The people are those the review attributes the item to, as model routing
-     * reads them. Work attributed to nobody, or to an account that is gone, has no one who chose Cloud. It runs with no
-     * transaction: a preference read that finds no account must not mark a surrounding one rollback-only.
+     * What the admin may read of what the trial found through an MCP client, which sends what it reads to the admin's
+     * own model (ADR 0110, update of 2026-11-16). The detail goes out when the admin started the trial, and every
+     * person whose work it read chose Cloud and is not suppressed. For a team's submitted work, the team AI rule
+     * permits it instead (ADR 0118, amendment of 2026-12-09). The people are those the review attributes the item to,
+     * as model routing reads them. Work attributed to nobody, or to an account that is gone, has no one who chose
+     * Cloud. The content is checked again here, after {@link #get} read the outcome, so that content withheld in
+     * between does not go out. It runs with no transaction: a preference read that finds no account must not mark a
+     * surrounding one rollback-only.
      */
-    public boolean mayReadDetail(long workspaceId, UUID trialId, long accountId) {
+    public Detail detail(long workspaceId, UUID trialId, long accountId) {
         var review = reviewRows
                 .findByIdAndWorkspaceId(trialId, workspaceId)
                 .filter(found -> found.getOrigin() == ReviewOrigin.TRIAL)
                 .orElse(null);
-        if (review == null || !Objects.equals(review.getRequestedById(), accountId)) return false;
-        var item = items.find(workspaceId, review.getItemId()).orElse(null);
-        if (item == null
-                || (item.sourceId() != null
-                        && suppression.isSourceSuppressed(
-                                workspaceId, item.kind().value(), item.sourceId()))) return false;
+        if (review == null || !Objects.equals(review.getRequestedById(), accountId)) return Detail.WITHHELD;
+        if (targets.withholdsContent(workspaceId, review)) return Detail.UNAVAILABLE;
+        var kind =
+                items.find(workspaceId, review.getItemId()).map(ItemRef::kind).orElse(null);
+        if (kind == null) return Detail.UNAVAILABLE;
         // A team's submitted work is the team's shared work: the team AI rule governs it, not each member's choice.
-        if (item.kind().isTeamWork()) return targets.teamRulePermits(workspaceId, trialId);
+        if (kind.isTeamWork()) return targets.teamRulePermits(workspaceId, trialId) ? Detail.SHOWN : Detail.WITHHELD;
         var members = memberships.findByWorkspaceIdAndReviewIdOrderByPracticeIdAscItemIdAsc(workspaceId, trialId);
-        return !members.isEmpty()
+        boolean allChoseCloud = !members.isEmpty()
                 && members.stream().allMatch(member -> {
                     var developer = member.getDetail() == null
                             ? null
@@ -171,6 +181,7 @@ public class PracticeTrialService {
                             && developer.isIntegralNumber()
                             && chosenCloud(workspaceId, developer.longValue());
                 });
+        return allChoseCloud ? Detail.SHOWN : Detail.WITHHELD;
     }
 
     private boolean chosenCloud(long workspaceId, long developerId) {

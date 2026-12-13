@@ -104,7 +104,7 @@ class TryPracticeTool implements McpTool {
         UUID id = trials.start(workspaceId, start, account);
         TrialDTO trial = awaitEnd(workspaceId, id, account, Instant.now().plusSeconds(waitSeconds));
         return McpTools.result(
-                jsonMapper.convertValue(McpTrial.of(trial, trials.mayReadDetail(workspaceId, id, account)), Map.class));
+                jsonMapper.convertValue(McpTrial.of(trial, trials.detail(workspaceId, id, account)), Map.class));
     }
 
     private TrialDTO awaitEnd(long workspaceId, UUID id, long account, Instant deadline) {

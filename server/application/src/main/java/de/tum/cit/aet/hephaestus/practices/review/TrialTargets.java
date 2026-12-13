@@ -37,6 +37,7 @@ class TrialTargets {
     private final ReviewContentAvailability content;
     private final ProductItemQuery items;
     private final PersonProcessingSuppression suppression;
+    private final ReviewRepository reviews;
 
     /**
      * Refuses an item that a trial cannot read, before its pin fetches anything. For a team's work, the trial pins one
@@ -82,15 +83,22 @@ class TrialTargets {
     }
 
     /**
-     * Whether the trial shows nothing it found: as the results of a review of the same work go, when the review routes
-     * withhold its content, when a restriction suppresses the item's source or the item is gone, and when its version
-     * ended. The version is read again after the other checks: a version can end by the database clock while an
-     * erasure clears the attribution that withheld it, and an ended version stays ended.
+     * The stored report that the trial may show, or null when it shows nothing it found. It goes as the results of a
+     * review of the same work go, and it ends with its version. The report is read from the database after the content
+     * checks, never from the loaded trial: an erasure can clear the report before it clears the attribution that
+     * the checks read. The version is read last: a version can end by the database clock while an erasure clears that
+     * attribution, and an ended version stays ended.
      */
-    boolean withholdsReport(long workspaceId, Review trial) {
-        return !content.available(workspaceId, trial.getId())
-                || sourceSuppressed(workspaceId, trial)
-                || readEndedVersion(workspaceId, trial);
+    @Nullable
+    String report(long workspaceId, Review trial) {
+        if (withholdsContent(workspaceId, trial)) return null;
+        var report = reviews.findStoredReport(workspaceId, trial.getId()).orElse(null);
+        return report == null || readEndedVersion(workspaceId, trial) ? null : report;
+    }
+
+    /** Whether the review routes withhold the content of the trial's work now, or the work is gone. */
+    boolean withholdsContent(long workspaceId, Review trial) {
+        return !content.available(workspaceId, trial.getId()) || sourceSuppressed(workspaceId, trial);
     }
 
     private boolean sourceSuppressed(long workspaceId, Review trial) {

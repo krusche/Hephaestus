@@ -15,6 +15,7 @@ import de.tum.cit.aet.hephaestus.core.auth.domain.AccountRepository;
 import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.evidence.SourceKind;
 import de.tum.cit.aet.hephaestus.integration.core.api.ItemIndexService;
+import de.tum.cit.aet.hephaestus.integration.core.connection.IdentityProviderType;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemKind;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamSubmissions;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamSubmissions.CaptureRoute;
@@ -22,6 +23,7 @@ import de.tum.cit.aet.hephaestus.integration.core.spi.TeamSubmissions.Draft;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamSubmissions.Sender;
 import de.tum.cit.aet.hephaestus.integration.core.spi.TeamSubmissions.Submitted;
 import de.tum.cit.aet.hephaestus.practices.DefinitionTestFixtures;
+import de.tum.cit.aet.hephaestus.practices.review.PracticeTrialService.Detail;
 import de.tum.cit.aet.hephaestus.practices.review.ReviewIntegrationData.Scenario;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialCitationDTO;
 import de.tum.cit.aet.hephaestus.practices.review.dto.TrialDTO;
@@ -67,6 +69,9 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private ReviewIntegrationData data;
+
+    @Autowired
+    private ReviewAdmissionData admissions;
 
     @Autowired
     private LlmConnectionRepository connections;
@@ -336,6 +341,39 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
     }
 
     /**
+     * A trial shows only the report that the database holds after its checks, never the copy it loaded before them. An
+     * erasure clears the report, then the attribution that the check reads, between the read's load and its check.
+     */
+    @Test
+    void shouldShowNothingOfAReportThatIsClearedWhileTheTrialChecksItsSource() {
+        var pullRequest = data.scenario();
+        long workspaceId = pullRequest.workspace().getId();
+        long source = Objects.requireNonNull(pullRequest.item().getSourceId());
+        var author = data.pullRequestAuthor(pullRequest, IdentityProviderType.GITHUB);
+        UUID trial = admissions.completedTrial(pullRequest, QUOTE);
+        databaseTestUtils.erase(author.providerId(), author.userKey(), "");
+        var cleared = new AtomicBoolean();
+        doAnswer(call -> {
+                    // The owner's connection commits both on its own, after the read loaded the trial.
+                    if (cleared.compareAndSet(false, true)) {
+                        owner.update("UPDATE review SET report = NULL WHERE id = ?", trial);
+                        owner.update("UPDATE issue SET author_id = NULL WHERE id = ?", source);
+                    }
+                    return call.callRealMethod();
+                })
+                .when(suppression)
+                .isSourceSuppressed(
+                        eq(workspaceId), eq(pullRequest.item().getKind().value()), eq(source));
+
+        var hidden = trials.get(
+                workspaceId, trial, Objects.requireNonNull(pullRequest.account().getId()));
+
+        assertThat(cleared).isTrue();
+        assertThat(hidden.outcome()).isNull();
+        assertThat(hidden.outcomeRemoved()).isTrue();
+    }
+
+    /**
      * Work of a kind that no owner attributes names no one whose restriction the read could check, so the trial shows
      * nothing it found. A trial starts only on a kind with an owner, and a team item keeps its kind, so the test moves
      * a completed trial onto a standing item of an unowned kind with an available version.
@@ -492,15 +530,15 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         UUID trial = started(trialOf(board(version), null)).id();
 
         assertThat(aiPolicy.refusesTeamWork(workspace(), trial)).isTrue();
-        assertThat(trials.mayReadDetail(workspace(), trial, admin)).isFalse();
+        assertThat(trials.detail(workspace(), trial, admin)).isEqualTo(Detail.WITHHELD);
 
         // Each member's own choice does not decide the team's shared work; the team rule does.
         jdbc.update("UPDATE account SET ai_choice = 'NO_AI', ai_choice_at = now() WHERE id = ?", student);
         jdbc.update("UPDATE workspace SET team_mentor_enabled = true WHERE id = ?", workspace());
         assertThat(aiPolicy.refusesTeamWork(workspace(), trial)).isFalse();
-        assertThat(trials.mayReadDetail(workspace(), trial, admin)).isTrue();
+        assertThat(trials.detail(workspace(), trial, admin)).isEqualTo(Detail.SHOWN);
         // Another admin did not start this trial.
-        assertThat(trials.mayReadDetail(workspace(), trial, admin())).isFalse();
+        assertThat(trials.detail(workspace(), trial, admin())).isEqualTo(Detail.WITHHELD);
     }
 
     /** A team kind with no reviewable descriptor, and work that is neither GitHub, GitLab nor a team's, are refused. */
