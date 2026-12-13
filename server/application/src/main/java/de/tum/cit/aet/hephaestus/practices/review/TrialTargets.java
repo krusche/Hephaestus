@@ -1,5 +1,6 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
+import de.tum.cit.aet.hephaestus.core.auth.domain.Account;
 import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
 import de.tum.cit.aet.hephaestus.core.auth.spi.CommittedConsentQuery;
 import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
@@ -147,11 +148,16 @@ class TrialTargets {
                 });
     }
 
-    /** The choice comes from the account's row, not an account that this transaction already loaded. */
+    /**
+     * The choice comes from the account's row, not an account that this transaction already loaded. An account that is
+     * being erased, or is erased, chose nothing that still counts.
+     */
     private boolean chosenCloud(long developerId) {
         return !suppression.isAccountSuppressed(developerId)
                 && consents.committedConsent(developerId)
-                        .map(consent -> consent.aiChoice() == AiChoice.CLOUD)
+                        .map(consent -> consent.status() != Account.Status.DELETING
+                                && consent.status() != Account.Status.DELETED
+                                && consent.aiChoice() == AiChoice.CLOUD)
                         .orElse(false);
     }
 

@@ -473,6 +473,47 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
     }
 
     /**
+     * An account that starts its erasure while the read reads the AI choices chose nothing that still counts. The MCP
+     * client gets the outcome without its problems and citations.
+     */
+    @Test
+    void shouldWithholdOverMcpTheDetailOfAPersonWhoseErasureStartsDuringTheRead() {
+        var pullRequest = data.scenario();
+        long workspaceId = pullRequest.workspace().getId();
+        long account = Objects.requireNonNull(pullRequest.account().getId());
+        jdbc.update("UPDATE account SET ai_choice = 'CLOUD', ai_choice_at = now() WHERE id = ?", account);
+        UUID trial = admissions.completedTrial(pullRequest, QUOTE);
+        var reportRead = new AtomicBoolean();
+        doAnswer(call -> {
+                    reportRead.set(true);
+                    return storedReport(trial);
+                })
+                .when(reviewRows)
+                .findStoredReport(eq(workspaceId), eq(trial));
+        var erasing = new AtomicBoolean();
+        doAnswer(call -> {
+                    var suppressed = call.callRealMethod();
+                    // The owner's connection commits the start of the erasure on its own, after the report read and the
+                    // suppression read, and before the read reads the choice.
+                    if (reportRead.get() && erasing.compareAndSet(false, true))
+                        owner.update(
+                                "UPDATE account SET status = 'DELETING', deleted_at = now() WHERE id = ?", account);
+                    return suppressed;
+                })
+                .when(suppression)
+                .isAccountSuppressed(eq(account));
+
+        var output = trialOverMcp(pullRequest, trial);
+
+        assertThat(erasing).isTrue();
+        assertThat(output.path("outcome").asString()).isEqualTo("NOT_MET");
+        assertThat(output.path("detailWithheld").asBoolean()).isTrue();
+        assertThat(output.path("problems").isNull()).isTrue();
+        assertThat(output.path("citations").isNull()).isTrue();
+        assertThat(output.toString()).doesNotContain(QUOTE);
+    }
+
+    /**
      * The read confirms the report after it reads the AI choices. A report cleared after the read read it, while the
      * person switches to Cloud, shows nothing: no outcome and no detail.
      */
