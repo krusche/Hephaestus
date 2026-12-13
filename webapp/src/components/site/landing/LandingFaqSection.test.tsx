@@ -10,7 +10,10 @@ describe("LandingFaqSection", () => {
 		render(<LandingFaqSection />);
 		await user.click(screen.getByRole("button", { name: "Where does feedback appear?" }));
 		const answer = await screen.findByText(/on your Practice profile/u);
-		expect(answer.textContent).toContain("waits for a workspace admin’s approval by default");
+		expect(answer.textContent).toContain(
+			"By default, feedback on the work waits for a workspace admin’s approval and posts only while the work is open.",
+		);
+		expect(answer.textContent.match(/by default/giu)).toHaveLength(1);
 	});
 
 	it("says what workspace admins see and that feedback carries no grade", async () => {
