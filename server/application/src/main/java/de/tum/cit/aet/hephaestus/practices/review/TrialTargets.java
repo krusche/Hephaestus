@@ -1,6 +1,7 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
 import de.tum.cit.aet.hephaestus.core.auth.domain.AiChoice;
+import de.tum.cit.aet.hephaestus.core.auth.spi.CommittedConsentQuery;
 import de.tum.cit.aet.hephaestus.core.exception.EntityNotFoundException;
 import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.core.runtime.ConditionalOnServerRole;
@@ -17,15 +18,12 @@ import de.tum.cit.aet.hephaestus.practices.spi.ReviewContentAvailability;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewRequest;
 import de.tum.cit.aet.hephaestus.practices.spi.ReviewVersionKind;
 import de.tum.cit.aet.hephaestus.practices.spi.TeamAiReviewCheck;
-import de.tum.cit.aet.hephaestus.workspace.spi.MemberAiPreferences;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 
 /**
  * What a trial may read (ADR 0118 decision 8 and its amendment of 2026-12-09): GitHub and GitLab work with roles, or a
@@ -43,7 +41,7 @@ class TrialTargets {
     private final ProductItemQuery items;
     private final PersonProcessingSuppression suppression;
     private final ReviewRepository reviews;
-    private final MemberAiPreferences preferences;
+    private final CommittedConsentQuery consents;
 
     /**
      * Refuses an item that a trial cannot read, before its pin fetches anything. For a team's work, the trial pins one
@@ -98,22 +96,20 @@ class TrialTargets {
      *       trial loaded.
      *   <li>The AI rules are read for that report, after it: a report stored after a person changed their choice, or
      *       after the team AI rule turned off, is read under the changed rule.
+     *   <li>The report is confirmed after the rules: a report cleared while the rules were read shows nothing.
      *   <li>The version is read last: a version can end by the database clock while an erasure clears that
      *       attribution, and an ended version stays ended.
      * </ol>
      *
-     * Each read commits on its own, outside the caller's transaction: a preference read that finds no account must not
-     * mark that transaction rollback-only.
-     *
      * @param members the trial's memberships, which name the people that the review attributes the item to
      */
-    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @Nullable
-    public Shown report(long workspaceId, Review trial, List<ReviewItem> members) {
+    Shown report(long workspaceId, Review trial, List<ReviewItem> members) {
         if (withholdsContent(workspaceId, trial)) return null;
         var report = reviews.findStoredReport(workspaceId, trial.getId()).orElse(null);
         if (report == null) return null;
         boolean detailShown = detailShown(workspaceId, trial, members);
+        if (!reviews.hasStoredReport(workspaceId, trial.getId())) return null;
         return readEndedVersion(workspaceId, trial) ? null : new Shown(report, detailShown);
     }
 
@@ -147,19 +143,16 @@ class TrialTargets {
                     var developer = member.getDetail() == null
                             ? null
                             : member.getDetail().get("developerId");
-                    return developer != null
-                            && developer.isIntegralNumber()
-                            && chosenCloud(workspaceId, developer.longValue());
+                    return developer != null && developer.isIntegralNumber() && chosenCloud(developer.longValue());
                 });
     }
 
-    private boolean chosenCloud(long workspaceId, long developerId) {
-        if (suppression.isAccountSuppressed(developerId)) return false;
-        try {
-            return preferences.forDeveloper(workspaceId, developerId).choice() == AiChoice.CLOUD;
-        } catch (EntityNotFoundException gone) {
-            return false;
-        }
+    /** The choice comes from the account's row, not an account that this transaction already loaded. */
+    private boolean chosenCloud(long developerId) {
+        return !suppression.isAccountSuppressed(developerId)
+                && consents.committedConsent(developerId)
+                        .map(consent -> consent.aiChoice() == AiChoice.CLOUD)
+                        .orElse(false);
     }
 
     /**

@@ -49,6 +49,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -134,6 +135,9 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     @MockitoSpyBean
     private PersonProcessingSuppression suppression;
+
+    @MockitoSpyBean
+    private ReviewRepository reviewRows;
 
     /** The table owner, which row-level security does not limit. */
     private final JdbcTemplate owner = PostgreSQLTestContainer.ownerJdbc();
@@ -431,14 +435,13 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     /**
      * The AI choices are read for the report that the read returns, after that report. The person switches to in-house
-     * only, and the running trial then stores its first report, both during the content checks: the MCP client gets
+     * only, and the running trial then stores its first report, both as the read reads the report: the MCP client gets
      * the outcome without its problems and citations.
      */
     @Test
     void shouldWithholdOverMcpTheDetailOfAFirstReportStoredAfterThePersonLeftCloud() {
         var pullRequest = data.scenario();
         long workspaceId = pullRequest.workspace().getId();
-        long source = Objects.requireNonNull(pullRequest.item().getSourceId());
         long account = Objects.requireNonNull(pullRequest.account().getId());
         jdbc.update("UPDATE account SET ai_choice = 'CLOUD', ai_choice_at = now() WHERE id = ?", account);
         UUID trial = admissions.runningTrial(pullRequest, QUOTE);
@@ -447,18 +450,17 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         owner.update("UPDATE review SET report = NULL WHERE id = ?", trial);
         var stored = new AtomicBoolean();
         doAnswer(call -> {
-                    // The owner's connection commits both on its own, during the content checks.
+                    // The owner's connection commits both on its own, just before the read reads the report.
                     if (stored.compareAndSet(false, true)) {
                         owner.update(
                                 "UPDATE account SET ai_choice = 'IN_HOUSE_ONLY', ai_choice_at = now() WHERE id = ?",
                                 account);
                         owner.update("UPDATE review SET report = CAST(? AS jsonb) WHERE id = ?", report, trial);
                     }
-                    return call.callRealMethod();
+                    return storedReport(trial);
                 })
-                .when(suppression)
-                .isSourceSuppressed(
-                        eq(workspaceId), eq(pullRequest.item().getKind().value()), eq(source));
+                .when(reviewRows)
+                .findStoredReport(eq(workspaceId), eq(trial));
 
         var output = trialOverMcp(pullRequest, trial);
 
@@ -471,8 +473,43 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
     }
 
     /**
-     * The team AI rule is read for the report that the read returns, after that report. The rule turns off during the
-     * content checks: the MCP client gets the outcome without its problems and citations.
+     * The read confirms the report after it reads the AI choices. A report cleared after the read read it, while the
+     * person switches to Cloud, shows nothing: no outcome and no detail.
+     */
+    @Test
+    void shouldSendNoOutcomeOverMcpOfAReportClearedWhileTheAiChoicesAreRead() {
+        var pullRequest = data.scenario();
+        long workspaceId = pullRequest.workspace().getId();
+        long account = Objects.requireNonNull(pullRequest.account().getId());
+        jdbc.update("UPDATE account SET ai_choice = 'IN_HOUSE_ONLY', ai_choice_at = now() WHERE id = ?", account);
+        UUID trial = admissions.completedTrial(pullRequest, QUOTE);
+        var cleared = new AtomicBoolean();
+        doAnswer(call -> {
+                    var read = storedReport(trial);
+                    // The owner's connection commits both on its own, after the read read the report.
+                    if (cleared.compareAndSet(false, true)) {
+                        owner.update("UPDATE review SET report = NULL WHERE id = ?", trial);
+                        owner.update(
+                                "UPDATE account SET ai_choice = 'CLOUD', ai_choice_at = now() WHERE id = ?", account);
+                    }
+                    return read;
+                })
+                .when(reviewRows)
+                .findStoredReport(eq(workspaceId), eq(trial));
+
+        var output = trialOverMcp(pullRequest, trial);
+
+        assertThat(cleared).isTrue();
+        assertThat(output.path("outcome").isNull()).isTrue();
+        assertThat(output.path("outcomeRemoved").asBoolean()).isTrue();
+        assertThat(output.path("detailWithheld").asBoolean()).isFalse();
+        assertThat(output.path("citations").isNull()).isTrue();
+        assertThat(output.toString()).doesNotContain(QUOTE);
+    }
+
+    /**
+     * The team AI rule is read for the report that the read returns, after that report. The rule turns off as the read
+     * reads the report: the MCP client gets the outcome without its problems and citations.
      */
     @Test
     void shouldWithholdOverMcpTheDetailOfABoardReportOnceTheTeamAiRuleTurnsOffDuringTheRead() {
@@ -480,13 +517,13 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         UUID trial = completed(started(trialOf(board(version), null)));
         var turnedOff = new AtomicBoolean();
         doAnswer(call -> {
-                    // The owner's connection commits the change on its own, during the content checks.
+                    // The owner's connection commits the change on its own, just before the read reads the report.
                     if (turnedOff.compareAndSet(false, true))
                         owner.update("UPDATE workspace SET team_mentor_enabled = false WHERE id = ?", workspace());
-                    return call.callRealMethod();
+                    return storedReport(trial);
                 })
-                .when(suppression)
-                .suppressedSources(eq(workspace()), eq(BOARD.value()), anyCollection());
+                .when(reviewRows)
+                .findStoredReport(eq(workspace()), eq(trial));
 
         var output = trialOverMcp(course, trial);
 
@@ -897,5 +934,11 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     private long workspace() {
         return Objects.requireNonNull(course.workspace().getId());
+    }
+
+    /** The trial's report as the database holds it now, read on the owner's connection. */
+    private Optional<String> storedReport(UUID trial) {
+        return Optional.ofNullable(
+                owner.queryForObject("SELECT CAST(report AS text) FROM review WHERE id = ?", String.class, trial));
     }
 }
