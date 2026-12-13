@@ -9040,7 +9040,7 @@ export type Trial = {
 	outcome?: TrialOutcome;
 	/**
 	 * whether the trial shows no outcome although it ended: its report was cleared, after its
-	 * retention or by person erasure, or a review of the same work would show no content now
+	 * retention or by person erasure, or the review routes withhold the content of the same work now
 	 */
 	outcomeRemoved: boolean;
 	practiceSlug: string;
