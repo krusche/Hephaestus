@@ -14,7 +14,7 @@ const faqItems = [
 	{
 		key: "audiences",
 		q: "Who is Hephaestus for?",
-		a: "Developers who want feedback on their own work and someone to ask why. Team leads, mentors and educators can use a workspace where a workspace admin chooses the practices and approves comments before they post by default. Operators can run Hephaestus on one Linux host or a Kubernetes cluster with the Helm chart.",
+		a: "Developers who want feedback on their own work and someone to ask why. Team leads, mentors and educators can use a workspace where a workspace admin chooses the practices. Operators can run Hephaestus on one Linux host or a Kubernetes cluster with the Helm chart.",
 	},
 	{
 		key: "practice-feedback",
@@ -29,7 +29,7 @@ const faqItems = [
 	{
 		key: "feedback-location",
 		q: "Where does feedback appear?",
-		a: "It can appear on the work itself, on your Practice profile, or in a conversation with Hephaestus. By default, feedback on the work waits for a workspace admin’s approval and posts only while the work is open. Workspace admins choose which repositories are connected. You can carry on the conversation in the web app, or in a Slack direct message if your Slack identity is linked and your workspace has a model that fits your AI choice.",
+		a: "In Automatic mode, feedback goes out after all checks pass. It can appear on your Practice profile or in a conversation with Hephaestus. A copy can appear on the work if a workspace admin turns on Post on the work. If the workspace has not chosen a mode, no copy posts on the work. Workspace admins choose which repositories are connected. You can carry on the conversation in the web app, or in a Slack direct message if your Slack identity is linked and your workspace has a model that fits your AI choice.",
 	},
 	{
 		key: "who-sees-feedback",

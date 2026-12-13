@@ -5,15 +5,20 @@ import { describe, expect, it } from "vitest";
 import { LandingFaqSection } from "./LandingFaqSection";
 
 describe("LandingFaqSection", () => {
-	it("explains private feedback and approval before feedback on the work", async () => {
+	it("explains automatic feedback and when a copy can appear on the work", async () => {
 		const user = userEvent.setup();
 		render(<LandingFaqSection />);
 		await user.click(screen.getByRole("button", { name: "Where does feedback appear?" }));
 		const answer = await screen.findByText(/on your Practice profile/u);
 		expect(answer.textContent).toContain(
-			"By default, feedback on the work waits for a workspace admin’s approval and posts only while the work is open.",
+			"In Automatic mode, feedback goes out after all checks pass.",
 		);
-		expect(answer.textContent.match(/by default/giu)).toHaveLength(1);
+		expect(answer.textContent).toContain(
+			"A copy can appear on the work if a workspace admin turns on Post on the work.",
+		);
+		expect(answer.textContent).toContain(
+			"If the workspace has not chosen a mode, no copy posts on the work.",
+		);
 	});
 
 	it("says what workspace admins see and that feedback carries no grade", async () => {

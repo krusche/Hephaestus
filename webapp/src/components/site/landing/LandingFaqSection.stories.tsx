@@ -13,7 +13,7 @@ export const Default = meta.story({
 		await userEvent.click(canvas.getByRole("button", { name: "Where does feedback appear?" }));
 		await expect(
 			canvas.getByText(
-				/By default, feedback on the work waits for a workspace admin’s approval and posts only while the work is open\./u,
+				/A copy can appear on the work if a workspace admin turns on Post on the work\./u,
 			),
 		).toBeVisible();
 	},
