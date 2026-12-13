@@ -14,7 +14,8 @@ import org.jspecify.annotations.Nullable;
  * @param currentVersion whether the tried version is the practice's current one; a tried version beside it is not
  * @param withheldReason why the practice ended without an outcome, when it did
  * @param outcome what the practice found, once admission accepted it
- * @param outcomeRemoved whether the trial's report was cleared, after its retention or by person erasure
+ * @param outcomeRemoved whether the trial shows no outcome although it ended: its report was cleared, after its
+ *     retention or by person erasure, or a review of the same work would show no content now
  */
 public record TrialDTO(
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) UUID id,

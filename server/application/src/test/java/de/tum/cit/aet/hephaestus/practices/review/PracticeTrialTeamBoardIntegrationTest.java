@@ -1,6 +1,9 @@
 package de.tum.cit.aet.hephaestus.practices.review;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 
 import de.tum.cit.aet.hephaestus.agent.catalog.LlmConnectionRepository;
 import de.tum.cit.aet.hephaestus.agent.catalog.LlmModelRepository;
@@ -9,6 +12,7 @@ import de.tum.cit.aet.hephaestus.agent.config.WorkspaceModelAssignmentRepository
 import de.tum.cit.aet.hephaestus.agent.job.ReviewMemberAiPolicy;
 import de.tum.cit.aet.hephaestus.core.auth.domain.Account;
 import de.tum.cit.aet.hephaestus.core.auth.domain.AccountRepository;
+import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.evidence.SourceKind;
 import de.tum.cit.aet.hephaestus.integration.core.api.ItemIndexService;
 import de.tum.cit.aet.hephaestus.integration.core.spi.ItemKind;
@@ -40,6 +44,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,6 +52,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -103,6 +109,9 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private TeamReviewQueryService teamReviews;
+
+    @MockitoSpyBean
+    private PersonProcessingSuppression suppression;
 
     /** The table owner, which row-level security does not limit. */
     private final JdbcTemplate owner = PostgreSQLTestContainer.ownerJdbc();
@@ -254,6 +263,7 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
         var withheld = read(trial);
         assertThat(withheld.outcome()).isNull();
+        assertThat(withheld.outcomeRemoved()).isTrue();
         assertThat(trials.get(workspace(), trial, admin).outcome()).isNull();
         assertThat(Objects.requireNonNull(read(ofControl).outcome()).citations())
                 .extracting(TrialCitationDTO::quote)
@@ -295,6 +305,34 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         jdbc.update("DELETE FROM identity_restriction WHERE id = ?", restriction);
 
         assertThat(reviewDetail(trial).path("contentState").asString()).isEqualTo("SHOWN");
+    }
+
+    /**
+     * The version can end by the database clock while the read checks attribution, as when an erasure clears the
+     * attribution that withheld the trial. The read checks the version again after the attribution, so the trial
+     * shows nothing it found.
+     */
+    @Test
+    void shouldShowNothingThatATrialFoundWhenItsVersionEndsDuringTheAttributionCheck() {
+        var version = submit(student, team, null);
+        UUID trial = completed(started(trialOf(board(version), null)));
+        var ended = new AtomicBoolean();
+        doAnswer(call -> {
+                    // The owner's connection commits the end on its own, after the read found the version available.
+                    if (ended.compareAndSet(false, true))
+                        owner.update(
+                                "UPDATE team_item_version SET expires_at = clock_timestamp() WHERE id = ?",
+                                version.versionId());
+                    return call.callRealMethod();
+                })
+                .when(suppression)
+                .suppressedSources(eq(workspace()), eq(BOARD.value()), anyCollection());
+
+        var hidden = read(trial);
+
+        assertThat(ended).isTrue();
+        assertThat(hidden.outcome()).isNull();
+        assertThat(hidden.outcomeRemoved()).isTrue();
     }
 
     /**

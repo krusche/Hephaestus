@@ -80,10 +80,12 @@ class TrialTargets {
 
     /**
      * Whether the trial shows nothing it found: as the results of a team review of the same work go, when the review
-     * routes withhold its content, and when its version ended.
+     * routes withhold its content, and when its version ended. The version is read again after the content check: a
+     * version can end by the database clock while an erasure clears the attribution that withheld it, and an ended
+     * version stays ended.
      */
     boolean withholdsReport(long workspaceId, Review trial) {
-        return readEndedVersion(workspaceId, trial) || !content.available(workspaceId, trial.getId());
+        return !content.available(workspaceId, trial.getId()) || readEndedVersion(workspaceId, trial);
     }
 
     /**
