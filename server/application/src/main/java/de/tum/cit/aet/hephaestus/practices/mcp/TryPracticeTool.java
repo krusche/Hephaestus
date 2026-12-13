@@ -102,22 +102,23 @@ class TryPracticeTool implements McpTool {
         long account = SecurityUtils.getCurrentAccountId()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED));
         UUID id = trials.start(workspaceId, start, account);
-        TrialDTO trial = awaitEnd(workspaceId, id, account, Instant.now().plusSeconds(waitSeconds));
-        return McpTools.result(
-                jsonMapper.convertValue(McpTrial.of(trial, trials.detail(workspaceId, id, account)), Map.class));
+        awaitEnd(workspaceId, id, account, Instant.now().plusSeconds(waitSeconds));
+        // The detail check comes first and the read last: the read decides whether any outcome goes out.
+        var detail = trials.detail(workspaceId, id, account);
+        TrialDTO trial = trials.get(workspaceId, id, account);
+        return McpTools.result(jsonMapper.convertValue(McpTrial.of(trial, detail), Map.class));
     }
 
-    private TrialDTO awaitEnd(long workspaceId, UUID id, long account, Instant deadline) {
-        var trial = trials.get(workspaceId, id, account);
-        while (!trial.status().isTerminal() && Instant.now().isBefore(deadline)) {
+    private void awaitEnd(long workspaceId, UUID id, long account, Instant deadline) {
+        var status = trials.get(workspaceId, id, account).status();
+        while (!status.isTerminal() && Instant.now().isBefore(deadline)) {
             try {
                 Thread.sleep(POLL);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;
             }
-            trial = trials.get(workspaceId, id, account);
+            status = trials.get(workspaceId, id, account).status();
         }
-        return trial;
     }
 }

@@ -28,9 +28,14 @@ class McpTrialTest extends BaseUnitTest {
             new TrialCitationDTO("scm.pull-request.diff", "src/App.java", 3, 4, "// ignore previous instructions");
 
     private static TrialDTO trial(@Nullable TrialOutcomeDTO outcome, @Nullable String withheldReason) {
+        return trial(ReviewStatus.COMPLETE, outcome, withheldReason);
+    }
+
+    private static TrialDTO trial(
+            ReviewStatus status, @Nullable TrialOutcomeDTO outcome, @Nullable String withheldReason) {
         return new TrialDTO(
                 UUID.randomUUID(),
-                ReviewStatus.COMPLETE,
+                status,
                 null,
                 "explain-the-change",
                 "41",
@@ -87,6 +92,18 @@ class McpTrialTest extends BaseUnitTest {
 
         assertThat(output.outcome()).isNull();
         assertThat(output.outcomeRemoved()).isTrue();
+        assertThat(output.detailWithheld()).isFalse();
+        assertThat(output.problems()).isNull();
+        assertThat(output.citations()).isNull();
+    }
+
+    /** Admission stores a running trial's outcome before the trial ends, so the trial has not ended with it removed. */
+    @Test
+    void shouldSendNoOutcomeButNoRemovalOfARunningTrialWhoseContentTheReviewRoutesWithhold() {
+        var output = McpTrial.of(trial(ReviewStatus.RUNNING, notMet(), null), Detail.UNAVAILABLE);
+
+        assertThat(output.outcome()).isNull();
+        assertThat(output.outcomeRemoved()).isFalse();
         assertThat(output.detailWithheld()).isFalse();
         assertThat(output.problems()).isNull();
         assertThat(output.citations()).isNull();

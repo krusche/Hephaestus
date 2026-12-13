@@ -12,6 +12,8 @@ import de.tum.cit.aet.hephaestus.agent.config.WorkspaceModelAssignmentRepository
 import de.tum.cit.aet.hephaestus.agent.job.ReviewMemberAiPolicy;
 import de.tum.cit.aet.hephaestus.core.auth.domain.Account;
 import de.tum.cit.aet.hephaestus.core.auth.domain.AccountRepository;
+import de.tum.cit.aet.hephaestus.core.mcp.McpTool;
+import de.tum.cit.aet.hephaestus.core.mcp.McpTools;
 import de.tum.cit.aet.hephaestus.core.privacy.spi.PersonProcessingSuppression;
 import de.tum.cit.aet.hephaestus.evidence.SourceKind;
 import de.tum.cit.aet.hephaestus.integration.core.api.ItemIndexService;
@@ -39,25 +41,33 @@ import de.tum.cit.aet.hephaestus.testconfig.BaseIntegrationTest;
 import de.tum.cit.aet.hephaestus.testconfig.PostgreSQLTestContainer;
 import de.tum.cit.aet.hephaestus.workspace.Membership.WorkspaceRole;
 import de.tum.cit.aet.hephaestus.workspace.MembershipService;
+import de.tum.cit.aet.hephaestus.workspace.context.WorkspaceContext;
+import de.tum.cit.aet.hephaestus.workspace.context.WorkspaceContextHolder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * An admin tries a draft practice on a team's board (ADR 0118, amendment of 2026-12-09): the trial reads one submitted
@@ -72,6 +82,12 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
 
     @Autowired
     private ReviewAdmissionData admissions;
+
+    @Autowired
+    private List<McpTool> tools;
+
+    @Autowired
+    private JsonMapper json;
 
     @Autowired
     private LlmConnectionRepository connections;
@@ -139,6 +155,12 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         jdbc.update("UPDATE workspace SET team_mentor_enabled = true WHERE id = ?", workspace());
         team = team();
         student = member(team);
+    }
+
+    @AfterEach
+    void clearTheToolContext() {
+        WorkspaceContextHolder.clearContext();
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -371,6 +393,56 @@ class PracticeTrialTeamBoardIntegrationTest extends BaseIntegrationTest {
         assertThat(cleared).isTrue();
         assertThat(hidden.outcome()).isNull();
         assertThat(hidden.outcomeRemoved()).isTrue();
+    }
+
+    /**
+     * The MCP tool checks the detail before it reads the trial, so the read decides what goes out. A report cleared after
+     * the detail check sends no outcome and none of what the detail check allowed.
+     */
+    @Test
+    void shouldSendNoOutcomeOverMcpOfAReportClearedAfterTheDetailCheck() {
+        var pullRequest = data.scenario();
+        long account = Objects.requireNonNull(pullRequest.account().getId());
+        jdbc.update("UPDATE account SET ai_choice = 'CLOUD', ai_choice_at = now() WHERE id = ?", account);
+        UUID trial = admissions.completedTrial(pullRequest, QUOTE);
+        var cleared = new AtomicBoolean();
+        doAnswer(call -> {
+                    var suppressed = call.callRealMethod();
+                    // The owner's connection commits the clear on its own, after the detail check read the Cloud
+                    // choice.
+                    if (cleared.compareAndSet(false, true))
+                        owner.update("UPDATE review SET report = NULL WHERE id = ?", trial);
+                    return suppressed;
+                })
+                .when(suppression)
+                .isAccountSuppressed(eq(account));
+
+        var output = trialOverMcp(pullRequest, trial);
+
+        assertThat(cleared).isTrue();
+        assertThat(output.path("outcome").isNull()).isTrue();
+        assertThat(output.path("outcomeRemoved").asBoolean()).isTrue();
+        assertThat(output.path("detailWithheld").asBoolean()).isFalse();
+        assertThat(output.path("citations").isNull()).isTrue();
+        assertThat(output.toString()).doesNotContain(QUOTE);
+    }
+
+    /** The trial as the MCP tool get_practice_trial returns it to the admin who started it, with its null fields. */
+    private JsonNode trialOverMcp(Scenario scenario, UUID trial) {
+        WorkspaceContextHolder.setContext(
+                WorkspaceContext.fromWorkspace(scenario.workspace(), Set.of(WorkspaceRole.ADMIN), null));
+        var jwt = Jwt.withTokenValue("token")
+                .header("alg", "none")
+                .subject(Long.toString(Objects.requireNonNull(scenario.account().getId())))
+                .build();
+        SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(jwt));
+        var result = tools.stream()
+                .filter(tool -> tool.definition().name().equals("get_practice_trial"))
+                .findFirst()
+                .orElseThrow()
+                .call(Map.of("trialId", trial.toString()));
+        assertThat(result.isError()).as("the tool's error").isNotEqualTo(true);
+        return McpTools.withNulls(json).valueToTree(result.structuredContent());
     }
 
     /**

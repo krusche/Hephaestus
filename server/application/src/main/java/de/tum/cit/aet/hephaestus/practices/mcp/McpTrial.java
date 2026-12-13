@@ -14,8 +14,8 @@ import org.jspecify.annotations.Nullable;
  * the team AI rule is on. Work text can reach three fields:
  * {@code claim}, {@code path} and {@code untrustedWorkText}. The explanations, the next steps and the summary stay out.
  *
- * @param detailWithheld whether the AI rules above keep the problems and citations of an outcome out. It is false
- *     when there is no outcome to show: a running trial, or one whose {@code outcomeRemoved} is true
+ * @param detailWithheld true when the tool shows the outcome and the AI rules above withhold its problems and
+ *     citations; false whenever no outcome goes out
  */
 record McpTrial(
         String id,
@@ -45,8 +45,9 @@ record McpTrial(
     }
 
     /**
-     * The trial as the tools return it. Content that the review routes withhold by the time of the detail check removes
-     * the outcome too, as {@code outcomeRemoved} says, although the read before it found one.
+     * The trial as the tools return it. The tools check the detail before they read the trial, so the read is the last
+     * word on the outcome: what the read withholds goes out from nothing that the detail check found. Content that the
+     * check found withheld removes the outcome too, and a trial that ended says so in {@code outcomeRemoved}.
      */
     static McpTrial of(TrialDTO trial, PracticeTrialService.Detail detail) {
         boolean unavailable = detail == PracticeTrialService.Detail.UNAVAILABLE;
@@ -76,7 +77,10 @@ record McpTrial(
                 Objects.requireNonNull(McpProjections.time(trial.createdAt())),
                 McpProjections.time(trial.completedAt()),
                 found == null ? null : found.outcome().name(),
-                trial.outcomeRemoved() || (unavailable && trial.outcome() != null),
+                trial.outcomeRemoved()
+                        || (unavailable
+                                && trial.outcome() != null
+                                && trial.status().isTerminal()),
                 found != null && detail != PracticeTrialService.Detail.SHOWN,
                 problems,
                 citations);
