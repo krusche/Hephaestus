@@ -108,7 +108,7 @@ class MentorSlackEffectAdapterTest extends BaseUnitTest {
             new ProviderObservation(REF, ROUTE.fingerprint(), "U1", Set.of("U1"), 5L, NOW);
     private static final UUID REQUEST = UUID.randomUUID();
     private static final UUID ANSWER = UUID.randomUUID();
-    private static final String OPEN_URL = "https://app.example.test/mentor?request=" + REQUEST;
+    private static final String OPEN_URL = "https://app.example.test/ask";
     private static final String ORIGINAL_MARKER = "original-marker";
     private static final String RECENT = SlackTs.ofInstant(NOW.minus(Duration.ofHours(23)));
     private static final String OLD = SlackTs.ofInstant(NOW.minus(Duration.ofHours(25)));
@@ -337,7 +337,7 @@ class MentorSlackEffectAdapterTest extends BaseUnitTest {
         noPostYet();
         when(links.getIfAvailable()).thenReturn(app);
         if (kind == EffectKind.RETENTION_NOTICE) when(app.userSettingsUrl()).thenReturn("");
-        else when(app.mentorRequestUrl(REQUEST)).thenReturn("");
+        else when(app.askUrl()).thenReturn("");
         if (kind == EffectKind.ANSWER) when(linkHosts.forWorkspace(7L)).thenReturn(Set.of());
 
         assertThat(adapter.execute(attempt(false)))
@@ -956,7 +956,7 @@ class MentorSlackEffectAdapterTest extends BaseUnitTest {
 
     private void webAddress() {
         when(links.getIfAvailable()).thenReturn(app);
-        when(app.mentorRequestUrl(REQUEST)).thenReturn(OPEN_URL);
+        when(app.askUrl()).thenReturn(OPEN_URL);
     }
 
     private void names(String workspace) {

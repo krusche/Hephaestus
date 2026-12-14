@@ -201,7 +201,7 @@ class MentorSlackEffectAdapter implements ActionAdapter {
                     case RETENTION_NOTICE -> notice(intent.route());
                     case UNPROMPTED_NOTICE -> Optional.empty();
                     case CONTINUATION ->
-                        openInApp(intent).map(open -> {
+                        openInApp().map(open -> {
                             var blocks = new ArrayList<>(SlackConversationPosts.markdown(CONTINUATION, Set.of()));
                             blocks.add(open);
                             return new Rendered(List.copyOf(blocks), CONTINUATION);
@@ -234,7 +234,7 @@ class MentorSlackEffectAdapter implements ActionAdapter {
         long workspace = intent.route().workspaceId();
         var blocks = new ArrayList<>(SlackConversationPosts.answer(answer.text(), linkHosts.forWorkspace(workspace)));
         if (answer.appContinuation()) {
-            var open = openInApp(intent).orElse(null);
+            var open = openInApp().orElse(null);
             if (open == null) return Optional.empty();
             blocks.add(open);
         }
@@ -245,11 +245,10 @@ class MentorSlackEffectAdapter implements ActionAdapter {
         return Optional.of(new Rendered(List.copyOf(blocks), ANSWERED));
     }
 
-    /** The button that opens the effect's request in the app; the app checks the reader's access again. */
-    private Optional<LayoutBlock> openInApp(EffectIntent intent) {
+    /** The button that opens the person's own conversation in the app; the app checks the reader's access again. */
+    private Optional<LayoutBlock> openInApp() {
         var ui = links.getIfAvailable();
-        var request = Objects.requireNonNull(intent.request(), "Only a notice has no request");
-        String url = ui == null ? "" : ui.mentorRequestUrl(request.requestId());
+        String url = ui == null ? "" : ui.askUrl();
         if (url.isBlank()) return Optional.empty();
         return Optional.of(ActionsBlock.builder()
                 .elements(List.of(ButtonElement.builder()

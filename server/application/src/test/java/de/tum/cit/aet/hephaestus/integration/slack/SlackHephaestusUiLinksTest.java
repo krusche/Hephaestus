@@ -22,4 +22,9 @@ class SlackHephaestusUiLinksTest extends BaseUnitTest {
         assertThat(links.conversationEntryUrl("acme", ENTRY))
                 .isEqualTo("https://heph.example/w/acme/conversation?entry=" + ENTRY);
     }
+
+    @Test
+    void shouldLinkThePersonalAskPage() {
+        assertThat(links.askUrl()).isEqualTo("https://heph.example/ask");
+    }
 }

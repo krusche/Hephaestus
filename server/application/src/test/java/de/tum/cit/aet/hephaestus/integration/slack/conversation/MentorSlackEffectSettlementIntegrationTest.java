@@ -270,7 +270,7 @@ class MentorSlackEffectSettlementIntegrationTest extends BaseIntegrationTest {
         when(slack.bind(any())).thenReturn(Optional.of(bound));
         SlackHephaestusUiLinks links = mock();
         when(links.userSettingsUrl()).thenReturn("https://app.example.test/settings");
-        when(links.mentorRequestUrl(any())).thenReturn("https://app.example.test/mentor?request=1");
+        when(links.askUrl()).thenReturn("https://app.example.test/ask");
         var mapper = context.getBean(ObjectMapper.class);
         return ActionTestSupport.withAdapter(
                 context,
